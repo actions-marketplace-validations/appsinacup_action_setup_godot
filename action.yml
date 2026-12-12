@@ -49,10 +49,7 @@ runs:
       uses: actions/cache@v4
       with:
         path: ${{ inputs.bin-path }}
-        key: godot-editor-${{ inputs.repo }}-${{ inputs.version }}-${{ inputs.mono }}-${{ runner.os }}
-        restore-keys: |
-          godot-editor-${{ inputs.repo }}-${{ inputs.version }}-${{ inputs.mono }}-
-          godot-editor-${{ inputs.repo }}-${{ inputs.version }}-
+        key: godot-editor-${{ inputs.repo }}-${{ inputs.version }}-${{ inputs.mono }}-${{ runner.os }}-${{ runner.arch }}
     - name: Cache Godot Templates
       if: inputs.download_template == 'true' && inputs.enable_cache == 'true'
       id: cache-templates
@@ -78,32 +75,51 @@ runs:
 
         # Detect OS using GitHub Actions runner.os
         if [ "${{ runner.os }}" == "Linux" ]; then
-          GODOT_PLATFORM="linux.x86_64"
+          GODOT_PLATFORMS="linux.x86_64"
         elif [ "${{ runner.os }}" == "macOS" ]; then
-          GODOT_PLATFORM="macos.universal"
+          # Godot 4.8 replaced the universal macOS editor with per-architecture builds.
+          if [ "${{ runner.arch }}" == "ARM64" ]; then
+            GODOT_PLATFORMS="macos.universal macos.arm64"
+          else
+            GODOT_PLATFORMS="macos.universal macos.x86_64"
+          fi
         elif [ "${{ runner.os }}" == "Windows" ]; then
-          GODOT_PLATFORM="win64.exe"
+          GODOT_PLATFORMS="win64.exe"
         else
           echo "Unknown OS: ${{ runner.os }}"; exit 1
         fi
-        # Determine if mono build is needed
-        if [[ "$MONO" == "true" ]]; then
-          # Linux mono uses _ instead of . in platform
-          if [ "$GODOT_PLATFORM" == "linux.x86_64" ]; then
-            GODOT_EDITOR_NAME="Godot_v${GODOT_VERSION}_mono_linux_x86_64.zip"
-          # Windows mono uses win64 (not win64.exe) in filename
-          elif [ "$GODOT_PLATFORM" == "win64.exe" ]; then
-            GODOT_EDITOR_NAME="Godot_v${GODOT_VERSION}_mono_win64.zip"
+        DOWNLOADED="false"
+        for GODOT_PLATFORM in $GODOT_PLATFORMS; do
+          # Determine if mono build is needed
+          if [[ "$MONO" == "true" ]]; then
+            # Linux mono uses _ instead of . in platform
+            if [ "$GODOT_PLATFORM" == "linux.x86_64" ]; then
+              GODOT_EDITOR_NAME="Godot_v${GODOT_VERSION}_mono_linux_x86_64.zip"
+            # Windows mono uses win64 (not win64.exe) in filename
+            elif [ "$GODOT_PLATFORM" == "win64.exe" ]; then
+              GODOT_EDITOR_NAME="Godot_v${GODOT_VERSION}_mono_win64.zip"
+            else
+              GODOT_EDITOR_NAME="Godot_v${GODOT_VERSION}_mono_${GODOT_PLATFORM}.zip"
+            fi
           else
-            GODOT_EDITOR_NAME="Godot_v${GODOT_VERSION}_mono_${GODOT_PLATFORM}.zip"
+            GODOT_EDITOR_NAME="Godot_v${GODOT_VERSION}_${GODOT_PLATFORM}.zip"
           fi
-        else
-          GODOT_EDITOR_NAME="Godot_v${GODOT_VERSION}_${GODOT_PLATFORM}.zip"
+          GODOT_RELEASE_URL="https://github.com/${{ inputs.repo }}/releases/download/${GODOT_RELEASE}/$GODOT_EDITOR_NAME"
+          echo "Downloading $GODOT_RELEASE_URL"
+          if curl -fL "$GODOT_RELEASE_URL" -o godot_editor.zip; then
+            DOWNLOADED="true"
+            break
+          fi
+        done
+        if [[ "$DOWNLOADED" != "true" ]]; then
+          echo "No Godot editor download found for $GODOT_VERSION on ${{ runner.os }} ${{ runner.arch }}"; exit 1
         fi
-        GODOT_RELEASE_URL="https://github.com/${{ inputs.repo }}/releases/download/${GODOT_RELEASE}/$GODOT_EDITOR_NAME"
-        echo "Downloading $GODOT_RELEASE_URL"
-        curl -L "$GODOT_RELEASE_URL" -o godot_editor.zip
-        unzip -o godot_editor.zip -d "$BIN_PATH"
+        # Windows runners ship 7z but not unzip.
+        if command -v unzip >/dev/null; then
+          unzip -o godot_editor.zip -d "$BIN_PATH"
+        else
+          7z x -y "-o$BIN_PATH" godot_editor.zip
+        fi
         chmod -R +x "$BIN_PATH"/*
     - name: Setup Godot Environment
       shell: bash
@@ -199,7 +215,11 @@ runs:
         mkdir -p "$EXPORT_PATH"
         # Create temp dir for extraction
         TEMP_DIR=$(mktemp -d)
-        unzip -o "$BIN_PATH/templates/$file" -d "$TEMP_DIR"
+        if command -v unzip >/dev/null; then
+          unzip -o "$BIN_PATH/templates/$file" -d "$TEMP_DIR"
+        else
+          7z x -y "-o$TEMP_DIR" "$BIN_PATH/templates/$file"
+        fi
         # Move contents of templates folder to export path
         if [ -d "$TEMP_DIR/templates" ]; then
           mv "$TEMP_DIR/templates"/* "$EXPORT_PATH/"
